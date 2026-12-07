@@ -292,7 +292,8 @@ def _triangulate(vertices: Sequence[Pose2D]) -> list[tuple[Pose2D, Pose2D, Pose2
     fan = [(vertices[0], vertices[i], vertices[i + 1]) for i in range(1, n - 1)]
     turns = [_cross(vertices[i - 1], vertices[i], vertices[(i + 1) % n]) for i in range(n)]
     extent = max(max(v.x for v in vertices) - min(v.x for v in vertices), max(v.y for v in vertices) - min(v.y for v in vertices))
-    tol = 1e-9 * extent * extent
+    scale = max(max(abs(v.x), abs(v.y)) for v in vertices)
+    tol = 1e-6 * extent * scale
     spike = any(abs(t) <= tol and _reverses(vertices[i - 1], vertices[i], vertices[(i + 1) % n]) for i, t in enumerate(turns))
     if not spike and (all(t >= -tol for t in turns) or all(t <= tol for t in turns)):
         return fan
