@@ -90,6 +90,23 @@ def test_without_start_on_request_the_first_clock_after_a_remove_all_is_the_epoc
     assert (mgr._subsystem_epoch_ns, mgr._tick_count) == (EPOCH_NS + 3_000_000, 1)
 
 
+def test_start_clock_refuses_when_no_clock_is_held(manager_factory: Callable[..., AgentManager], minimal_scenario: ScenarioConfig) -> None:
+    off = _subsystem(manager_factory, minimal_scenario, "test_start_clock_unheld_off", start_on_request=False)
+    _remove_all(off)
+    assert not _start(off, EPOCH_NS).success
+    off._subsystem_timer_callback(_clock(EPOCH_NS + 3_000_000))
+    assert off._subsystem_epoch_ns == EPOCH_NS + 3_000_000
+    master = manager_factory(minimal_scenario, node_name="test_start_clock_unheld_master", extra_params=[Parameter("mode", Parameter.Type.STRING, "master"), Parameter("start_on_request", Parameter.Type.BOOL, True)])
+    _remove_all(master)
+    assert not _start(master, EPOCH_NS).success
+    held = _subsystem(manager_factory, minimal_scenario, "test_start_clock_unheld_twice")
+    _remove_all(held)
+    assert _start(held, EPOCH_NS).success
+    assert not _start(held, EPOCH_NS + 7 * DT_NS).success
+    held._subsystem_timer_callback(_clock(EPOCH_NS))
+    assert held._subsystem_epoch_ns == EPOCH_NS
+
+
 def test_start_clock_refuses_an_epoch_more_than_a_few_ticks_behind_the_clock(manager_factory: Callable[..., AgentManager], minimal_scenario: ScenarioConfig) -> None:
     mgr = _subsystem(manager_factory, minimal_scenario, "test_start_clock_stale")
     _remove_all(mgr)

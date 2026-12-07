@@ -2296,9 +2296,9 @@ class AgentManager(TimeNode):
 
         A crowd started at the same epoch is the same crowd at the same stamps, however far the clock moved while it was held.
         """
-        if self._tick_count > 0:
+        if not self._clock_held:
             response.success = False
-            response.message = f"ticking since {self._subsystem_epoch_ns} ns ({self._tick_count} ticks), a reset or remove-all starts a new clock"
+            response.message = "no clock is held: start_on_request needs subsystem mode and a reset or remove-all after it, each held clock starts once"
             return response
         epoch_ns = request.epoch.sec * 1_000_000_000 + request.epoch.nanosec
         max_lag_ns = _START_CLOCK_MAX_LAG_TICKS * int(self._dt * 1e9)
