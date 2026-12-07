@@ -2250,11 +2250,10 @@ class AgentManager(TimeNode):
 
     def _subsystem_timer_callback(self, msg: Clock):
         now_ns = msg.clock.sec * 1_000_000_000 + msg.clock.nanosec
-        if self._clock_held:
-            return
         if self._tick_count == 0:
             epoch_ns = now_ns if self._start_epoch_ns is None else self._start_epoch_ns
-            if now_ns < epoch_ns:
+            if self._clock_held or now_ns < epoch_ns:
+                self._publish_unticked_frame(msg)
                 return
             self._publish_world_geometry()
             self._subsystem_epoch_ns = epoch_ns
@@ -2274,6 +2273,12 @@ class AgentManager(TimeNode):
             self._accumulated_spawned.extend(self._last_spawned_ids)
             self._accumulated_despawned.extend(self._last_despawned_ids)
         self._check_overrun(time.perf_counter() - t0)
+
+    def _publish_unticked_frame(self, msg: Clock) -> None:
+        """Publish the crowd as it stands, stamped with the incoming clock."""
+        frame = self._build_agent_frame()
+        frame.header.stamp = msg.clock
+        self._agent_states_pub.publish(frame)
 
     def _hold_clock(self) -> None:
         """A reset or remove-all just set the tick count back: with `start_on_request` no tick runs until start_clock."""
