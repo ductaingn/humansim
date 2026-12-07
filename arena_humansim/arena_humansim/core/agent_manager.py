@@ -837,6 +837,8 @@ class AgentManager(TimeNode):
 
     def _on_parameters_set(self, params: list[Parameter]) -> None:
         self._declare_selected_planner_params(params)
+        if any(p.name == "start_on_request" and not p.value for p in params):
+            self._clock_held = False
 
     def _declare_selected_planner_params(self, params: list[Parameter]) -> None:
         for p in params:

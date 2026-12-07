@@ -90,6 +90,16 @@ def test_without_start_on_request_the_first_clock_after_a_remove_all_is_the_epoc
     assert (mgr._subsystem_epoch_ns, mgr._tick_count) == (EPOCH_NS + 3_000_000, 1)
 
 
+def test_turning_start_on_request_off_releases_a_held_clock(manager_factory: Callable[..., AgentManager], minimal_scenario: ScenarioConfig) -> None:
+    mgr = _subsystem(manager_factory, minimal_scenario, "test_start_clock_param_off")
+    _remove_all(mgr)
+    mgr._subsystem_timer_callback(_clock(EPOCH_NS))
+    assert mgr._tick_count == 0
+    assert mgr.set_parameters([Parameter("start_on_request", Parameter.Type.BOOL, False)])[0].successful
+    mgr._subsystem_timer_callback(_clock(EPOCH_NS + DT_NS))
+    assert (mgr._subsystem_epoch_ns, mgr._tick_count) == (EPOCH_NS + DT_NS, 1)
+
+
 def test_start_clock_refuses_when_no_clock_is_held(manager_factory: Callable[..., AgentManager], minimal_scenario: ScenarioConfig) -> None:
     off = _subsystem(manager_factory, minimal_scenario, "test_start_clock_unheld_off", start_on_request=False)
     _remove_all(off)
