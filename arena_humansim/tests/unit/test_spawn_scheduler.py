@@ -398,6 +398,20 @@ def test_a_self_touching_ring_is_ear_clipped_to_its_area(ring: list[tuple[float,
     assert sum(abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2.0 for a, b, c in triangles) == pytest.approx(area)
 
 
+@pytest.mark.parametrize(
+    ("ring", "area"),
+    [
+        ([(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (2.0, 4.0), (2.0, 2.0), (2.0, 4.0), (0.0, 4.0)], 16.0),
+        ([(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0), (0.0, 2.0), (2.0, 2.0), (0.0, 2.0)], 16.0),
+    ],
+)
+def test_a_zero_width_slit_into_a_convex_polygon_adds_no_area(ring: list[tuple[float, float]], area: float) -> None:
+    from arena_humansim.core.spawn_scheduler import _triangulate
+
+    triangles = _triangulate([Pose2D(x=x, y=y) for x, y in ring])
+    assert sum(abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2.0 for a, b, c in triangles) == pytest.approx(area)
+
+
 def test_a_convex_polygon_with_a_float32_edge_midpoint_keeps_the_fan() -> None:
     from arena_humansim.core.spawn_scheduler import _triangulate
 
