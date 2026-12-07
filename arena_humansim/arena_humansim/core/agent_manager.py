@@ -207,6 +207,7 @@ _EXTERNAL_TIMEOUT_S = 2.0
 _EXTERNAL_ADOPT_RADIUS = 1.0
 _EXTERNAL_VELOCITY_WINDOW_S = 0.2
 _EXTERNAL_MAX_SPEED = 10.0
+_START_CLOCK_MAX_LAG_TICKS = 4
 
 
 @attrs.frozen
@@ -2253,6 +2254,7 @@ class AgentManager(TimeNode):
         if self._tick_count == 0:
             epoch_ns = now_ns if self._start_epoch_ns is None else self._start_epoch_ns
             if self._clock_held or now_ns < epoch_ns:
+                self._last_clock_ns = now_ns
                 self._publish_unticked_frame(msg)
                 return
             self._publish_world_geometry()
@@ -2298,7 +2300,13 @@ class AgentManager(TimeNode):
             response.success = False
             response.message = f"ticking since {self._subsystem_epoch_ns} ns ({self._tick_count} ticks), a reset or remove-all starts a new clock"
             return response
-        self._start_epoch_ns = request.epoch.sec * 1_000_000_000 + request.epoch.nanosec
+        epoch_ns = request.epoch.sec * 1_000_000_000 + request.epoch.nanosec
+        max_lag_ns = _START_CLOCK_MAX_LAG_TICKS * int(self._dt * 1e9)
+        if epoch_ns < self._last_clock_ns - max_lag_ns:
+            response.success = False
+            response.message = f"epoch {epoch_ns} ns is more than {_START_CLOCK_MAX_LAG_TICKS} ticks behind the clock at {self._last_clock_ns} ns"
+            return response
+        self._start_epoch_ns = epoch_ns
         self._clock_held = False
         response.success = True
         response.message = f"first tick at {self._start_epoch_ns} ns"

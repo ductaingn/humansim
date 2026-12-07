@@ -300,7 +300,7 @@ Re-seating moves every live agent that follows the defaults onto the current loc
 - `set_flow` — bulk configure sources, sinks, walls. A source's `agent.robot_awareness` text is a preset name, or JSON for a shift mapping or a weighted list; empty keeps the agent type's own awareness
 - `notify_stimulus` - drive a need on one agent (or `-1` for all) after its reaction time, a broadcast level also seeds agents spawned later
 - `reset` - clear all simulation state, or with `soft: true` keep it and only apply stored params, re-seat agents, and prune unused planners
-- `start_clock` (`StartClock`) - with `start_on_request`, start the clock held since the last reset or remove-all: the first tick is stamped `epoch`, tick k `epoch + k * dt`, catching up when the clock is already past it. An orchestrator whose episode starts some way after its reset gives its start here, so the same seed gives the same crowd at the same times after it. Refused while ticking
+- `start_clock` (`StartClock`) - with `start_on_request`, start the clock held since the last reset or remove-all: the first tick is stamped `epoch`, tick k `epoch + k * dt`, catching up when the clock is already past it, refused when it lies more than 4 ticks behind the last `/clock`. An orchestrator whose episode starts some way after its reset gives its start here, so the same seed gives the same crowd at the same times after it. Refused while ticking
 
 ## Development
 

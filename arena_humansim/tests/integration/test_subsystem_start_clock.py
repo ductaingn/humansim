@@ -90,6 +90,18 @@ def test_without_start_on_request_the_first_clock_after_a_remove_all_is_the_epoc
     assert (mgr._subsystem_epoch_ns, mgr._tick_count) == (EPOCH_NS + 3_000_000, 1)
 
 
+def test_start_clock_refuses_an_epoch_more_than_a_few_ticks_behind_the_clock(manager_factory: Callable[..., AgentManager], minimal_scenario: ScenarioConfig) -> None:
+    mgr = _subsystem(manager_factory, minimal_scenario, "test_start_clock_stale")
+    _remove_all(mgr)
+    mgr._subsystem_timer_callback(_clock(3600 * NS))
+    assert not _start(mgr, 0).success
+    assert not _start(mgr, 3600 * NS - 5 * DT_NS).success
+    assert mgr._clock_held
+    assert _start(mgr, 3600 * NS - 4 * DT_NS).success
+    mgr._subsystem_timer_callback(_clock(3600 * NS))
+    assert mgr._tick_count == 5
+
+
 def test_every_clock_before_the_first_tick_publishes_a_frame_stamped_with_it(manager_factory: Callable[..., AgentManager], minimal_scenario: ScenarioConfig) -> None:
     mgr = _subsystem(manager_factory, minimal_scenario, "test_start_clock_unticked")
     received: list[AgentFrameMsg] = []
