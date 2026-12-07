@@ -1,3 +1,6 @@
+import bisect
+import functools
+import itertools
 import math
 from collections.abc import Callable, Sequence
 
@@ -248,20 +251,12 @@ class SpawnScheduler(Loggable):
             return Pose2D(x=center.x, y=center.y)
 
         v0 = vertices[0]
-        triangles = _triangulate(vertices)
-        areas = [abs((v1.x - v0_.x) * (v2.y - v0_.y) - (v2.x - v0_.x) * (v1.y - v0_.y)) / 2.0 for v0_, v1, v2 in triangles]
-
-        total_area = sum(areas)
+        triangles, cumulative, total_area = _area_table(tuple((v.x, v.y) for v in vertices))
         if total_area <= 0:
             return Pose2D(x=center.x + v0.x, y=center.y + v0.y)
 
         r = float(rng.random()) * total_area
-        cumulative = 0.0
-        tri = triangles[0]
-        for tri, area in zip(triangles, areas, strict=True):  # noqa: B007
-            cumulative += area
-            if cumulative >= r:
-                break
+        tri = triangles[min(bisect.bisect_left(cumulative, r), len(triangles) - 1)]
 
         u = float(rng.random())
         v = float(rng.random())
@@ -273,6 +268,14 @@ class SpawnScheduler(Loggable):
         x = center.x + w * a.x + u * b.x + v * c.x
         y = center.y + w * a.y + u * b.y + v * c.y
         return Pose2D(x=x, y=y, theta=0.0)
+
+
+@functools.lru_cache(maxsize=256)
+def _area_table(coords: tuple[tuple[float, float], ...]) -> tuple[tuple[tuple[Pose2D, Pose2D, Pose2D], ...], tuple[float, ...], float]:
+    """The polygon's triangles, their running area sums and the total area."""
+    triangles = tuple(_triangulate([Pose2D(x=x, y=y) for x, y in coords]))
+    areas = [abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2.0 for a, b, c in triangles]
+    return triangles, tuple(itertools.accumulate(areas)), sum(areas)
 
 
 def _cross(o: Pose2D, a: Pose2D, b: Pose2D) -> float:
