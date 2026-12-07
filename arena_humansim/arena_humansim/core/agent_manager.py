@@ -700,6 +700,7 @@ class AgentManager(TimeNode):
             self._setup_subsystem_mode()
         else:
             raise ValueError(f"Unknown mode '{self._mode}'. Use '{MODE_MASTER}' or '{MODE_SUBSYSTEM}'.")
+        self._hold_clock()
 
         self._sim_logger = None
         if log_dir:
@@ -2285,7 +2286,7 @@ class AgentManager(TimeNode):
         self._agent_states_pub.publish(frame)
 
     def _hold_clock(self) -> None:
-        """A reset or remove-all just set the tick count back: with `start_on_request` no tick runs until start_clock."""
+        """Startup, a reset or a remove-all just set the tick count back: with `start_on_request` no tick runs until start_clock."""
         self._start_epoch_ns = None
         self._clock_held = self._mode == MODE_SUBSYSTEM and bool(self.get_parameter("start_on_request").value)
 
@@ -2300,7 +2301,7 @@ class AgentManager(TimeNode):
         """
         if not self._clock_held:
             response.success = False
-            response.message = "no clock is held: start_on_request needs subsystem mode and a reset or remove-all after it, each held clock starts once"
+            response.message = "no clock is held: start_on_request is off, the mode is master, or start_clock already started this one"
             return response
         epoch_ns = request.epoch.sec * 1_000_000_000 + request.epoch.nanosec
         max_lag_ns = _START_CLOCK_MAX_LAG_TICKS * int(self._dt * 1e9)
