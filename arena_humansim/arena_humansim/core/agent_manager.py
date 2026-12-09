@@ -51,6 +51,7 @@ from arena_humansim_msgs.srv import (
     SetWaypoints,
     SetZoneAccess,
     SpawnAgents,
+    StartClock,
     TeleportAgents,
     UpdateRobot,
 )
@@ -198,12 +199,15 @@ _RECONFIGURABLE_PARAMS = _TUNABLE_PARAMS | {
     "gesture_mode",
     # takes effect at the next reset or remove-all, the running crowd keeps its streams
     "seed",
+    # takes effect at the next reset or remove-all
+    "start_on_request",
 }
 
 _EXTERNAL_TIMEOUT_S = 2.0
 _EXTERNAL_ADOPT_RADIUS = 1.0
 _EXTERNAL_VELOCITY_WINDOW_S = 0.2
 _EXTERNAL_MAX_SPEED = 10.0
+_START_CLOCK_MAX_LAG_TICKS = 4
 
 
 @attrs.frozen
@@ -427,6 +431,11 @@ class AgentManager(TimeNode):
             self._module_selections["local_planner"],
         )
         self._declare_local_planner_params(type(self._local_planner))
+        self._local_planner_params = str(self.get_parameter("local_planner_params").value)
+        try:
+            self._tune_local_planner()
+        except ValueError as exc:
+            raise ValueError(f"local_planner_params for {self._module_selections['local_planner']}: {exc}") from None
         self._lp_means = self._read_lp_means()
         self._pinned: dict[int, _Pinned] = {}
         self._carrier = Carrier()
@@ -518,6 +527,9 @@ class AgentManager(TimeNode):
         self._subsystem_epoch_ns: int = 0
         self._last_clock_ns: int = -1
         self._last_frame: AgentFrameMsg | None = None
+        # start_on_request: no tick until start_clock, which gives the epoch of the next first tick
+        self._clock_held = False
+        self._start_epoch_ns: int | None = None
         self._pending_scenario_spawns: deque[tuple[int, AgentStateMsg]] = deque()
         self._scenario_awareness_overrides: dict[int, AwarenessSpec] = {}
         self._pending_stimuli: deque[tuple[int, int, str, float]] = deque()
@@ -669,6 +681,11 @@ class AgentManager(TimeNode):
             "reset",
             self._reset_callback,
         )
+        self._start_clock_srv = self.create_service(
+            StartClock,
+            "start_clock",
+            self._start_clock_callback,
+        )
         self._get_profile_srv = self.create_service(
             GetProfile,
             "get_profile",
@@ -683,6 +700,7 @@ class AgentManager(TimeNode):
             self._setup_subsystem_mode()
         else:
             raise ValueError(f"Unknown mode '{self._mode}'. Use '{MODE_MASTER}' or '{MODE_SUBSYSTEM}'.")
+        self._hold_clock()
 
         self._sim_logger = None
         if log_dir:
@@ -820,6 +838,8 @@ class AgentManager(TimeNode):
 
     def _on_parameters_set(self, params: list[Parameter]) -> None:
         self._declare_selected_planner_params(params)
+        if any(p.name == "start_on_request" and not p.value for p in params):
+            self._clock_held = False
 
     def _declare_selected_planner_params(self, params: list[Parameter]) -> None:
         for p in params:
@@ -840,9 +860,20 @@ class AgentManager(TimeNode):
     def _select_local_planner(self, name: str) -> None:
         idx = self._resolve_policy_idx(name)
         self._default_policy_idx = idx
-        self._local_planner = self._policies[idx]
+        previous, self._local_planner = self._local_planner, self._policies[idx]
+        if self._local_planner is not previous:
+            try:
+                self._tune_local_planner()
+            except ValueError as exc:
+                self._logger.error(f"local_planner_params not applied to {name}: {exc}")
         self._module_pool["local_planner"][name] = self._local_planner
         self._module_selections["local_planner"] = name
+
+    def _tune_local_planner(self) -> None:
+        if not self._local_planner_params:
+            return
+        self._local_planner.apply_policy_params(self._local_planner_params)
+        self._logger.info(f"local_planner_params applied to {type(self._local_planner).__name__}: {self._local_planner_params}")
 
     def _select_global_planner(self, name: str) -> None:
         global_planners = self._module_pool["global_planner"]
@@ -2225,8 +2256,13 @@ class AgentManager(TimeNode):
     def _subsystem_timer_callback(self, msg: Clock):
         now_ns = msg.clock.sec * 1_000_000_000 + msg.clock.nanosec
         if self._tick_count == 0:
+            epoch_ns = now_ns if self._start_epoch_ns is None else self._start_epoch_ns
+            if self._clock_held or now_ns < epoch_ns:
+                self._last_clock_ns = now_ns
+                self._publish_unticked_frame(msg)
+                return
             self._publish_world_geometry()
-            self._subsystem_epoch_ns = now_ns
+            self._subsystem_epoch_ns = epoch_ns
         dt_ns = int(self._dt * 1e9)
         covered = (now_ns - self._subsystem_epoch_ns) // dt_ns + 1
         owed = covered - self._tick_count
@@ -2243,6 +2279,43 @@ class AgentManager(TimeNode):
             self._accumulated_spawned.extend(self._last_spawned_ids)
             self._accumulated_despawned.extend(self._last_despawned_ids)
         self._check_overrun(time.perf_counter() - t0)
+
+    def _publish_unticked_frame(self, msg: Clock) -> None:
+        """Publish the crowd as it stands, stamped with the incoming clock."""
+        frame = self._build_agent_frame()
+        frame.header.stamp = msg.clock
+        self._agent_states_pub.publish(frame)
+
+    def _hold_clock(self) -> None:
+        """Startup, a reset or a remove-all just set the tick count back: with `start_on_request` no tick runs until start_clock."""
+        self._start_epoch_ns = None
+        self._clock_held = self._mode == MODE_SUBSYSTEM and bool(self.get_parameter("start_on_request").value)
+
+    def _start_clock_callback(
+        self,
+        request: StartClock.Request,
+        response: StartClock.Response,
+    ) -> StartClock.Response:
+        """Release a clock held since the last reset or remove-all: the first tick is stamped `epoch`, tick k `epoch + k * dt`.
+
+        A crowd started at the same epoch is the same crowd at the same stamps, however far the clock moved while it was held.
+        """
+        if not self._clock_held:
+            response.success = False
+            response.message = "no clock is held: start_on_request is off, the mode is master, or start_clock already started this one"
+            return response
+        epoch_ns = request.epoch.sec * 1_000_000_000 + request.epoch.nanosec
+        max_lag_ns = _START_CLOCK_MAX_LAG_TICKS * int(self._dt * 1e9)
+        if epoch_ns < self._last_clock_ns - max_lag_ns:
+            response.success = False
+            response.message = f"epoch {epoch_ns} ns is more than {_START_CLOCK_MAX_LAG_TICKS} ticks behind the clock at {self._last_clock_ns} ns"
+            return response
+        self._start_epoch_ns = epoch_ns
+        self._clock_held = False
+        response.success = True
+        response.message = f"first tick at {self._start_epoch_ns} ns"
+        self._logger.info(response.message)
+        return response
 
     def _feedback_callback(
         self,
@@ -2795,10 +2868,10 @@ class AgentManager(TimeNode):
             else:
                 policy_idx = self._default_policy_idx if kind == 0 else -1
             if policy_params and 0 <= policy_idx < len(self._policies):
-                planner = self._policies[policy_idx]
-                apply = getattr(planner, "apply_policy_params", None)
-                if callable(apply):
-                    apply(policy_params)
+                try:
+                    self._policies[policy_idx].apply_policy_params(policy_params)
+                except ValueError as exc:
+                    self._logger.error(f"agent {aid}: policy_params not applied: {exc}")
 
             agent = self._build_base_agent(aid, agent_msg, waypoints)
             if policy_name and not self._force_local_planner:
@@ -2889,6 +2962,7 @@ class AgentManager(TimeNode):
             self._next_agent_id = 1
             self._next_robot_id = -1
             self._tick_count = 0
+            self._hold_clock()
             response.success = True
             response.message = f"Removed all {count} agent(s)"
         else:
@@ -2956,6 +3030,7 @@ class AgentManager(TimeNode):
         self._next_robot_id = -1
         self._tick_count = 0
         self._sim_time_ns = 0
+        self._hold_clock()
         self._last_spawned_ids = []
         self._last_despawned_ids = []
         self._pinned.clear()

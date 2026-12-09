@@ -178,7 +178,7 @@ ros2 launch arena_humansim arena_humansim.launch.py \
   rviz:=true
 ```
 
-Every node param that the launch file only forwards (`seed`, `ticks`, `time`, `rtf`, the module selectors, `robot_policy`, `robot_shutdown`, `force_waypoint_mode`, `force_local_planner`, `strict_recording`, `trial_id`, `frame_id`) is a launch argument generated from its `Param` in `arena_humansim/params.py`, with the same name, description and choices. Empty means the node default from the parameters table below. `mode`, `scenario`, `markers`, `record`, `record_dir`, `render`, `render_format`, `rviz`, `namespace` and `use_sim_time` are launch-side arguments. Any other launch arg is forwarded to the node as the param of the same name, e.g. `global_planner.resolution:=0.1` or `local_planner.relaxation_time:=0.7`. The value is typed by YAML rules, so write a double with a decimal point. A name the node does not declare is ignored.
+Every node param that the launch file only forwards (`seed`, `ticks`, `time`, `rtf`, the module selectors, `local_planner_params`, `robot_policy`, `robot_shutdown`, `force_waypoint_mode`, `force_local_planner`, `strict_recording`, `trial_id`, `frame_id`) is a launch argument generated from its `Param` in `arena_humansim/params.py`, with the same name, description and choices. Empty means the node default from the parameters table below. `mode`, `scenario`, `markers`, `record`, `record_dir`, `render`, `render_format`, `rviz`, `namespace` and `use_sim_time` are launch-side arguments. Any other launch arg is forwarded to the node as the param of the same name, e.g. `global_planner.resolution:=0.1` or `local_planner.relaxation_time:=0.7`. The value is typed by YAML rules, so write a double with a decimal point. A name the node does not declare is ignored.
 
 Scenarios (world objects, agents, flow, walls) are authored under [`config/scenarios/`](arena_humansim/config/scenarios/README.md).
 
@@ -216,6 +216,7 @@ Config format and stage semantics: [`config/benchmark/README.md`](arena_humansim
 | Parameter | Default | Description |
 |---|---|---|
 | `mode` | `master` | `master` owns `/clock` and ticks on a wall timer, `subsystem` ticks on `/clock`, anything else is rejected |
+| `start_on_request` | `false` | `subsystem` only: at startup and after a reset or remove-all no tick runs until `start_clock` gives the epoch, instead of the first `/clock` after it |
 | `seed` | `0` | RNG seed for deterministic runs |
 | `dt` | `0.05` | Simulation timestep (s) |
 | `bt_tick_interval` | `5` | Behavior trees tick once every N sim ticks, 1 to 100000 |
@@ -241,6 +242,7 @@ Config format and stage semantics: [`config/benchmark/README.md`](arena_humansim
 | `log_dir` | `""` | Directory for simulation replay logs, empty = no logging |
 | `replay_mode` | `""` | Replay log to load and play back, empty = no replay |
 | `force_local_planner` | `false` | Force every agent onto `local_planner` and ignore the per-agent policy of the scenario |
+| `local_planner_params` | `""` | JSON applied to the default local planner at startup and whenever a reset creates a new one, e.g. the `sfm` family's [`kind_gains`](arena_humansim/arena_humansim/local_planner/README.md#interaction-classes-sfm-family). Invalid JSON, a schema error or a planner that takes no params fails the node at startup. Empty = planner defaults |
 | `robot_policy` | `""` | Policy that replaces the policy of every robot-kind agent at scenario load, empty = keep the scenario policy |
 | `robot_shutdown` | `""` | `true` or `false` overrides `scenario.simulation.robot_shutdown`, empty = use the scenario value |
 | `force_waypoint_mode` | `""` | `once`, `repeat`, `reverse` or `random` replaces the waypoint mode of every human scenario agent at load, empty = keep the scenario value |
@@ -268,6 +270,7 @@ A `set_parameters` call on a running node is validated and stored at once and ta
 | `local_planner.<key>` | Mean of a local planner param (`relaxation_time`, `repulsion_strength`, ...). It replaces the mean of the agent type and keeps its spread. `0` leaves the agent type's own value. Declared for the keys of the startup planner and of every planner selected through `local_planner` |
 | `waypoint_threshold`, `min_speed_for_heading`, `arrival_r_enter`, `arrival_r_exit`, `arrival_tau_brake`, `zone_wait_timeout`, `zone_let_out_timeout`, `force_local_planner`, `profile_phases`, `profile_interval` | The node re-reads them. `arrival_r_enter` must stay below `arrival_r_exit` |
 | `publish_markers` | The marker level changes. `0` deletes the published markers |
+| `start_on_request` | Nothing at a soft `reset`. The next plain `reset` or `remove_agents` with no ids holds the clock (`true`) or takes the next `/clock` as the epoch (`false`). `false` also releases a clock held now, its next `/clock` is the epoch |
 | `seed` | Nothing at a soft `reset`, which keeps the RNG. The next plain `reset` or `remove_agents` with no ids re-roots every stream on it, so the next crowd draws as a first crowd with that seed does |
 | `rtf` | Master mode only, retimes the tick timer |
 
@@ -285,7 +288,7 @@ Re-seating moves every live agent that follows the defaults onto the current loc
 
 **Subscribes:**
 - `world_state` (`AgentStates`) - poses of externally driven robots and possessed pedestrians. A robot fed without a velocity takes the one between its last two poses, from their header stamps: zero when the stamps are more than 0.2 s apart or do not advance, or when the pose jumped faster than 10 m/s. It keeps that velocity for 0.2 s after the last message. A robot declared in the scenario moves by the feed alone while it is fed, and its own policy takes over again 2 s after the last message
-- `/clock` (subsystem mode) drives the tick: every message runs the ticks its sim time has covered since the epoch, so a held clock cannot starve the engine
+- `/clock` (subsystem mode) drives the tick: every message runs the ticks its sim time has covered since the epoch, so a held clock cannot starve the engine. The epoch is the first `/clock` after startup, a reset or remove-all, or with `start_on_request` the one `start_clock` gives. Until the first tick, held or before the epoch, every `/clock` publishes `agent_states` with the crowd as it stands, stamped with that clock
 
 **Services:**
 - `spawn_agents`, `remove_agents` — direct agent control
@@ -297,6 +300,7 @@ Re-seating moves every live agent that follows the defaults onto the current loc
 - `set_flow` — bulk configure sources, sinks, walls. A source's `agent.robot_awareness` text is a preset name, or JSON for a shift mapping or a weighted list; empty keeps the agent type's own awareness
 - `notify_stimulus` - drive a need on one agent (or `-1` for all) after its reaction time, a broadcast level also seeds agents spawned later
 - `reset` - clear all simulation state, or with `soft: true` keep it and only apply stored params, re-seat agents, and prune unused planners
+- `start_clock` (`StartClock`) - with `start_on_request`, start the clock held since startup or the last reset or remove-all: the first tick is stamped `epoch`, tick k `epoch + k * dt`, catching up when the clock is already past it, refused when it lies more than 4 ticks behind the last `/clock`. An orchestrator whose episode starts some way after its reset gives its start here, so the same seed gives the same crowd at the same times after it. Refused unless a clock is held, so a second call does not move the first epoch
 
 ## Development
 
