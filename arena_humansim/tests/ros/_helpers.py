@@ -7,6 +7,7 @@ from typing import Any
 import rclpy
 from arena_humansim_msgs.msg import AgentFrame as AgentFrameMsg
 from arena_humansim_msgs.msg import AgentState as AgentStateMsg
+from arena_humansim_msgs.msg import AgentStates as AgentStatesMsg
 from arena_humansim_msgs.msg import Waypoint, Waypoints
 from arena_humansim_msgs.srv import (
     AddObstacles,
@@ -32,6 +33,7 @@ class RosTestSystem:
         self._clients: dict[str, Any] = {}
         self._sub: Any = None
         self._received: list[AgentFrameMsg] = []
+        self._world_state_pub: Any = None
 
     def client(self, srv_type: Any, name: str) -> Any:
         key = f"{srv_type.__name__}:{name}"
@@ -72,6 +74,17 @@ class RosTestSystem:
             if len(self._received) > start_len:
                 return self._received[-1]
         raise TimeoutError(f"no AgentFrame received within {timeout}s")
+
+    def publish_world_state(self, msg: AgentStatesMsg, timeout: float = 5.0) -> None:
+        if self._world_state_pub is None:
+            self._world_state_pub = self.client_node.create_publisher(AgentStatesMsg, "world_state", 10)
+        deadline = time.monotonic() + timeout
+        while self._world_state_pub.get_subscription_count() == 0:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("world_state subscription never matched")
+            self.executor.spin_once(timeout_sec=0.02)
+        self._world_state_pub.publish(msg)
+        self.drain(0.1)
 
     def drain(self, duration: float = 0.2) -> None:
         deadline = time.monotonic() + duration

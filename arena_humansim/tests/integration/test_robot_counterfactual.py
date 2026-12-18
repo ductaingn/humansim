@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 
 import attrs
@@ -215,3 +216,54 @@ def test_capped_source_keeps_the_other_source_pairs_under_new_ids(manager_factor
     assert len(east[3]) > 10
     assert east[1] == east[3]
     assert ids[1] != ids[3]
+
+
+def _human_tracks(mgr: AgentManager, ticks: int) -> Tracks:
+    tracks: Tracks = []
+    for _ in range(ticks):
+        mgr.tick()
+        pool = mgr.pool
+        tracks.append({int(pool.agent_ids[i]): (float(pool.pos[i, 0]), float(pool.pos[i, 1]), float(pool.theta[i])) for i in range(pool.n) if pool.kind[i] == KIND_HUMAN})
+    return tracks
+
+
+def _branched(mgr: AgentManager, seed: int, velocity: tuple[float, float]) -> tuple[Tracks, tuple[float, float]]:
+    _spawn(mgr, "internal")
+    for _ in range(100):
+        mgr.tick()
+    mgr.reroot(seed)
+    mgr.impose_velocities(-1, [velocity] * 60)
+    tracks = _human_tracks(mgr, 200)
+    robot = mgr.pool.idx(-1)
+    return tracks, (float(mgr.pool.pos[robot, 0]), float(mgr.pool.pos[robot, 1]))
+
+
+def test_imposed_velocities_drive_the_robot_and_then_its_policy_resumes(manager_factory: Callable[..., AgentManager]) -> None:
+    mgr = manager_factory(_crossing("sfm"), node_name="impose_drive")
+    _spawn(mgr, "internal")
+    for _ in range(20):
+        mgr.tick()
+    imposed = [(0.0, 0.5), (-0.25, 0.0), (0.1, 0.1)]
+    mgr.impose_velocities(-1, imposed)
+    driven = []
+    for _ in range(len(imposed) + 1):
+        mgr.tick()
+        driven.append(mgr.commanded_velocity(-1))
+    assert driven[: len(imposed)] == imposed
+    assert driven[-1] not in imposed
+
+
+def test_far_pedestrians_repeat_under_one_label_seed_whatever_the_robot_is_driven_by(manager_factory: Callable[..., AgentManager]) -> None:
+    stopped, stopped_at = _branched(manager_factory(_crossing("sfm"), node_name="seed_stop"), 77, (0.0, 0.0))
+    driven, driven_at = _branched(manager_factory(_crossing("sfm"), node_name="seed_drive"), 77, (1.0, 0.0))
+    assert math.dist(stopped_at, driven_at) > 0.5
+    assert len(stopped[-1]) > 3
+    assert stopped == driven
+
+
+def test_reroot_repeats_under_its_seed_and_changes_later_releases(manager_factory: Callable[..., AgentManager]) -> None:
+    first, _ = _branched(manager_factory(_crossing("sfm"), node_name="reroot_a"), 77, (0.0, 0.0))
+    again, _ = _branched(manager_factory(_crossing("sfm"), node_name="reroot_b"), 77, (0.0, 0.0))
+    other, _ = _branched(manager_factory(_crossing("sfm"), node_name="reroot_c"), 78, (0.0, 0.0))
+    assert first == again
+    assert first[-1] != other[-1]

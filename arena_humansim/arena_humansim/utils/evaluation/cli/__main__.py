@@ -15,6 +15,7 @@ VERBS = {
     "plots": "arena_humansim.utils.evaluation.cli.plots",
     "correspond": "arena_humansim.utils.evaluation.cli.correspond",
     "partitions": "arena_humansim.utils.evaluation.cli.partitions",
+    "branch": "arena_humansim.utils.evaluation.cli.branch",
 }
 
 

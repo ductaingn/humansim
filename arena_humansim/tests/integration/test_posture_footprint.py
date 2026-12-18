@@ -79,11 +79,12 @@ def test_released_seat_returns_the_agent_to_where_it_walked_up(manager_factory: 
     assert (pool.pos[idx, 0], pool.pos[idx, 1]) == pytest.approx((0.6, 0.0))
     assert aid not in mgr._parked_from
 
+    for _ in range(round(SEAT_RISE_S / 0.05)):
+        mgr.tick()
     pool.pos[idx] = (1.0, 0.0)
-    mgr._tick_count += round(SEAT_RISE_S / 0.05)
     mgr._park_seated(pool)
     assert (pool.pos[idx, 0], pool.pos[idx, 1]) == pytest.approx((0.6, 0.0))
+    mgr.tick()
     pool.pos[idx] = (1.0, 0.0)
-    mgr._tick_count += 1
     mgr._park_seated(pool)
     assert (pool.pos[idx, 0], pool.pos[idx, 1]) == pytest.approx((1.0, 0.0))

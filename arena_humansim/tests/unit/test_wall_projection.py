@@ -14,6 +14,22 @@ from arena_humansim.utils.types import Segments
 _MARGIN = 0.01
 
 
+def _reference_free_shares(pos: np.ndarray, move: np.ndarray, A: np.ndarray, AB: np.ndarray) -> np.ndarray:
+    shares = np.ones(len(pos))
+    for i in range(len(pos)):
+        for a, ab in zip(A, AB, strict=True):
+            denom = move[i, 0] * ab[1] - move[i, 1] * ab[0]
+            if denom == 0.0:
+                continue
+            to_wall = a - pos[i]
+            t = (to_wall[0] * ab[1] - to_wall[1] * ab[0]) / denom
+            u = (to_wall[0] * move[i, 1] - to_wall[1] * move[i, 0]) / denom
+            if 0.0 < t <= 1.0 and 0.0 <= u <= 1.0:
+                distance = abs(to_wall[0] * ab[1] - to_wall[1] * ab[0]) / np.hypot(*ab)
+                shares[i] = min(shares[i], t * max(1.0 - 1e-3 / distance, 0.0))
+    return shares
+
+
 def _reference_resolve(pool: AgentPool, segments: Segments, margin: float) -> set[int]:
     wall_segments_np = np.array(segments, dtype=np.float64).reshape(-1, 2, 2)
     n = pool.n
@@ -50,7 +66,7 @@ def _reference_resolve(pool: AgentPool, segments: Segments, margin: float) -> se
         normal = diff / safe_dist[:, :, np.newaxis]
         overlap = (threshold - dist) * penetrating
         correction = (normal * overlap[:, :, np.newaxis]).sum(axis=1)
-        pos += correction
+        pos += _reference_free_shares(pos, correction, A, AB)[:, np.newaxis] * correction
 
         for i in range(n):
             if not penetrating[i].any():

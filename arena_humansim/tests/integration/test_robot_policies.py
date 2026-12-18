@@ -125,3 +125,19 @@ def test_robot_teleport_only_policy_stays_still_until_feedback(manager_factory: 
     mgr.tick()
     vx, vy = _vel_of(mgr, aid)
     assert abs(vx) < 1e-9 and abs(vy) < 1e-9
+
+
+def test_robot_mppi_policy_passes_an_oncoming_human_and_reaches_goal(manager_factory: Callable[..., AgentManager], minimal_scenario: ScenarioConfig) -> None:
+    mgr = manager_factory(minimal_scenario, node_name="test_robot_mppi")
+    robot_id = _spawn(mgr, x=0.0, y=0.0, gx=8.0, gy=0.0, kind=1, policy="mppi", radius=0.3)
+    human_id = _spawn(mgr, x=6.0, y=0.1, gx=-6.0, gy=0.1, radius=0.3)
+
+    closest = math.inf
+    for _ in range(400):
+        mgr.tick()
+        rx, ry = _pose_of(mgr, robot_id)
+        hx, hy = _pose_of(mgr, human_id)
+        closest = min(closest, math.hypot(rx - hx, ry - hy))
+
+    assert closest > 0.6
+    assert math.hypot(rx - 8.0, ry) < 0.5

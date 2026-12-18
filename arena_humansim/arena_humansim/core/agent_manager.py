@@ -349,6 +349,21 @@ def _gesture_msg(intent: GestureIntent) -> GestureMsg:
     return g
 
 
+def scenario_parameters(scenario: ScenarioConfig, seed: int | None = None) -> list[Parameter]:
+    """Node parameters a scenario sets: seed (the scenario's unless given), timestep, behavior tree interval and modules."""
+    sim = scenario.simulation
+    mods = scenario.modules
+    return [
+        Parameter("seed", Parameter.Type.INTEGER, int(sim.seed if seed is None else seed)),
+        Parameter("dt", Parameter.Type.DOUBLE, float(sim.dt)),
+        Parameter("bt_tick_interval", Parameter.Type.INTEGER, int(sim.bt_tick_interval)),
+        Parameter("perception", Parameter.Type.STRING, str(mods.perception)),
+        Parameter("global_planner", Parameter.Type.STRING, str(mods.global_planner)),
+        Parameter("local_planner", Parameter.Type.STRING, str(mods.local_planner)),
+        Parameter("animation", Parameter.Type.STRING, str(mods.animation)),
+    ]
+
+
 class AgentManager(TimeNode):
     def __init__(self, **node_kwargs: Any) -> None:
         super().__init__("arena_humansim", **node_kwargs)
@@ -512,6 +527,8 @@ class AgentManager(TimeNode):
         self._pool_agent_ids: list[int] = []
         self._agent_name_to_id: dict[str, int] = {}
         self._external_entities: dict[int, _ExternalEntity] = {}
+        self._imposed: dict[int, deque[tuple[float, float]]] = {}
+        self._commanded: dict[int, tuple[float, float]] = {}
         self._external_timeout_ticks = max(1, int(round(_EXTERNAL_TIMEOUT_S / self._dt)))
         self._external_velocity_ticks = max(1, int(round(_EXTERNAL_VELOCITY_WINDOW_S / self._dt)))
         self._walls: dict[str, tuple[tuple[float, float], tuple[float, float]]] = {}
@@ -1793,6 +1810,8 @@ class AgentManager(TimeNode):
         self._apply_kinematic_constraints_vectorized(pool)
         self._locomotion.constrain(pool, self._dt, self._provides_heading_mask(pool))
         self._apply_external_velocity_pins()
+        self._apply_imposed_velocities(pool)
+        self._commanded = {int(pool.agent_ids[i]): (float(pool.vel[i, 0]), float(pool.vel[i, 1])) for i in np.flatnonzero(pool.kind[: pool.n] == KIND_ROBOT)}
         self._zones.carry(pool)
         self._carrier.steer(pool, self._dt)
         self._phase_end("kinematics", t0)
@@ -2079,6 +2098,7 @@ class AgentManager(TimeNode):
                 idx = int(self._rng.get_agent_substream(agent.state.agent_id, "waypoints").choice(others))
 
             mv.index = idx
+            pool.latched[i] = False
             aid = agent.state.agent_id
             self._high_level_cmds[aid] = HighLevelCommand(
                 agent_id=aid,
@@ -2255,15 +2275,17 @@ class AgentManager(TimeNode):
 
     def _subsystem_timer_callback(self, msg: Clock):
         now_ns = msg.clock.sec * 1_000_000_000 + msg.clock.nanosec
+        dt_ns = int(self._dt * 1e9)
         if self._tick_count == 0:
-            epoch_ns = now_ns if self._start_epoch_ns is None else self._start_epoch_ns
-            if self._clock_held or now_ns < epoch_ns:
+            if self._start_epoch_ns is None and not self._clock_held:
+                self._start_epoch_ns = -(-now_ns // dt_ns) * dt_ns
+            epoch_ns = self._start_epoch_ns
+            if epoch_ns is None or now_ns < epoch_ns:
                 self._last_clock_ns = now_ns
                 self._publish_unticked_frame(msg)
                 return
             self._publish_world_geometry()
             self._subsystem_epoch_ns = epoch_ns
-        dt_ns = int(self._dt * 1e9)
         covered = (now_ns - self._subsystem_epoch_ns) // dt_ns + 1
         owed = covered - self._tick_count
         if owed <= 0:
@@ -2480,6 +2502,39 @@ class AgentManager(TimeNode):
             pool.vel[idx, 0] = entity.vel[0]
             pool.vel[idx, 1] = entity.vel[1]
             pool.prev_vel[idx] = pool.vel[idx]
+
+    def impose_velocities(self, agent_id: int, velocities: Iterable[tuple[float, float]]) -> None:
+        """Drive the agent by one world-frame velocity per tick from the next tick on, its own policy planning on unapplied until they run out."""
+        if agent_id not in self._agents:
+            raise KeyError(f"no agent {agent_id}")
+        queue = deque((float(vx), float(vy)) for vx, vy in velocities)
+        if queue:
+            self._imposed[agent_id] = queue
+        else:
+            self._imposed.pop(agent_id, None)
+
+    @property
+    def pool(self) -> AgentPool:
+        return self._pool
+
+    def commanded_velocity(self, robot_id: int) -> tuple[float, float]:
+        """World-frame velocity the robot was driven by in the last tick, before integration and collision handling."""
+        return self._commanded[robot_id]
+
+    def reroot(self, seed: int) -> None:
+        """Re-seed every random stream in place on `seed` from the next tick on, leaving the agents and the world as they are."""
+        self._rng.reroot(seed)
+
+    def _apply_imposed_velocities(self, pool: AgentPool) -> None:
+        for aid in list(self._imposed):
+            queue = self._imposed[aid]
+            idx = pool._id_to_idx.get(aid)
+            if idx is None:
+                del self._imposed[aid]
+                continue
+            pool.vel[idx] = queue.popleft()
+            if not queue:
+                del self._imposed[aid]
 
     def _park_seated(self, pool: AgentPool) -> None:
         """Seated agents stay on their seat, furniture geometry and planning forces do not move them, and a released one stays where it stood for SEAT_RISE_S."""
@@ -3002,6 +3057,7 @@ class AgentManager(TimeNode):
         self._behavior_trees.clear()
         self._agent_name_to_id.clear()
         self._external_entities.clear()
+        self._imposed.clear()
         self._prone.clear()
         self._parked_from.clear()
         self._rising.clear()

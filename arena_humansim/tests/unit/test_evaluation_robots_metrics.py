@@ -26,7 +26,7 @@ def _rows(agent_id: int, samples: list[tuple[float, float, float, float, float]]
 
 def _encounter_trial() -> pd.DataFrame:
     robot = _rows(-1, [(0.0, 0.0, 0.0, 1.0, 0.0), (1.0, 3.0, 4.0, 1.0, 0.0), (2.0, 6.0, 0.0, 0.0, 0.0), (3.0, 6.0, 0.0, 0.0, 0.0)], 0.3)
-    human = _rows(1, [(0.0, 0.5, 0.0, 0.0, 0.0), (1.0, 3.0, 4.7, 0.0, 0.0), (2.0, 20.0, 20.0, 0.0, 0.0), (4.0, 0.0, 0.0, 0.0, 0.0)], 0.25)
+    human = _rows(1, [(0.0, 0.7, 0.0, 0.0, 0.0), (1.0, 3.0, 4.5, 0.0, 0.0), (2.0, 20.0, 20.0, 0.0, 0.0), (4.0, 0.0, 0.0, 0.0, 0.0)], 0.25)
     return pd.DataFrame(human + robot)
 
 
@@ -152,11 +152,18 @@ def test_robot_metrics_start_on_goal_has_no_ratio_or_efficiency() -> None:
 def test_robot_metrics_single_sample_has_no_rate() -> None:
     df = pd.DataFrame(_rows(-1, [(5.0, 0.0, 0.0, 0.0, 0.0)], 0.3) + _rows(2, [(5.0, 0.2, 0.0, 0.0, 0.0)], 0.25))
     m = _compute_one_robot_metrics(df, -1, (3.0, 4.0))
-    assert m["n_robot_collisions"] == 1.0
+    assert m["n_robot_collisions"] == 0.0
     assert m["personal_space_violations"] == 1.0
     assert math.isnan(m["psv_per_sec"])
     assert m["path_efficiency"] == 0.0
     assert m["final_goal_dist"] == pytest.approx(5.0)
+
+
+def test_robot_metrics_count_an_overlap_only_after_the_agent_was_clear_of_the_robot() -> None:
+    robot = _rows(-1, [(t, 0.0, 0.0, 0.0, 0.0) for t in (0.0, 1.0, 2.0, 3.0)], 0.3)
+    released_on_top = _rows(2, [(0.0, 0.1, 0.0, 0.0, 0.0), (1.0, 0.2, 0.0, 0.0, 0.0), (2.0, 1.0, 0.0, 0.0, 0.0), (3.0, 0.3, 0.0, 0.0, 0.0)], 0.25)
+    m = _compute_one_robot_metrics(pd.DataFrame(robot + released_on_top), -1, None)
+    assert m["n_robot_collisions"] == 1.0
 
 
 def test_robot_metrics_freeze_window_includes_its_left_edge() -> None:

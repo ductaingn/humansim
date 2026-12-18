@@ -166,6 +166,12 @@ The simulator is fully deterministic given a seed. Seeded RNG substreams are mai
 
 `SimulationLogger` writes per-tick JSON snapshots. `ReplayManager` replays them tick-by-tick and validates state within floating-point tolerance (1e-12).
 
+`AgentManager.reroot(seed)` re-seeds every stream in place from the next tick on, keeping agents, their stream keys and the world, so the crowd after that tick is the one `seed` draws (releases, behavior, waypoint choices). `AgentManager.impose_velocities(agent_id, velocities)` drives an agent by one world-frame velocity per tick while its own policy keeps planning unapplied, and `commanded_velocity(agent_id)` returns the velocity the last tick drove it by, before integration and collision handling.
+
+### Branch replay
+
+`evaluate branch` labels a robot's pedestrian approaches ([`utils/evaluation/branch.py`](arena_humansim/arena_humansim/utils/evaluation/branch.py)). The candidates come from a JSON file `{"dt": <step in s>, "maneuvers": {<name>: [[<speed in m/s>, <yaw rate in rad/s>], ...]}}`, one (speed, yaw rate) pair per step, every maneuver of one length, which is the window. `--worlds` takes `DENSITY=WORLD` items, and the density labels the rows. The verb runs each episode in process from tick 0 under its seed and fires a decision point when a pedestrian first comes within 3 m ahead of the robot (within 90 degrees of its heading), at least 5 s after the previous one, before any contact and with a window of the run left. The taken option is `stop` when the robot advanced under 1 m along its heading in the window, else the side it passed the pedestrian on. A replay re-runs the episode to the decision point, reroots on a label seed, imposes the candidate, each step held for the simulation ticks it spans, and hands control back to the robot policy until the goal or `max_ticks`. Contact is the robot metrics' rule (`ContactTracker` in [`utils/evaluation/robots.py`](arena_humansim/arena_humansim/utils/evaluation/robots.py)): the robot within its radius plus a pedestrian's of one that has been clear of it before, so a pedestrian released on top of the robot does not count. Each replay gives `collided_10s` (contact in the 10 s after the decision), `success` (goal within 0.5 m with no contact over the run) and `time_to_goal` (s after the decision). The sham replays the recorded commands of the taken window once on the episode's own streams, which must reproduce the recorded outcome, and twice under each label seed, which must agree. `labels.csv` holds one row per decision point, candidate, seed and repeat, `sham.csv` one verdict per decision point, and the verb prints the sham pass rate per density and decision type.
+
 ## Usage
 
 ### Launch
@@ -202,6 +208,7 @@ ros2 run arena_humansim arena_humansim_node \
 | `eth` | Speed, clearance and turn-rate distributions per driver against the ETH (EWAP) pedestrian dataset, and optionally one ATC day file, on a 0.4 s grid. |
 | `correspond` | Released drivers against public references on held-out scenarios: `orca` vs Python-RVO2, `sfm` vs pysocialforce, `straight` vs closed form. |
 | `verify` | Retroactive integrity check of a sweep dir. |
+| `branch` | Branch replay labels: decision points of a robot's pedestrian approaches, each candidate maneuver replayed under fixed label seeds, and the sham gate. |
 
 ### Benchmark
 
@@ -216,7 +223,7 @@ Config format and stage semantics: [`config/benchmark/README.md`](arena_humansim
 | Parameter | Default | Description |
 |---|---|---|
 | `mode` | `master` | `master` owns `/clock` and ticks on a wall timer, `subsystem` ticks on `/clock`, anything else is rejected |
-| `start_on_request` | `false` | `subsystem` only: at startup and after a reset or remove-all no tick runs until `start_clock` gives the epoch, instead of the first `/clock` after it |
+| `start_on_request` | `false` | `subsystem` only: at startup and after a reset or remove-all no tick runs until `start_clock` gives the epoch, instead of the first `dt` grid time at or after the first `/clock` |
 | `seed` | `0` | RNG seed for deterministic runs |
 | `dt` | `0.05` | Simulation timestep (s) |
 | `bt_tick_interval` | `5` | Behavior trees tick once every N sim ticks, 1 to 100000 |
@@ -270,7 +277,7 @@ A `set_parameters` call on a running node is validated and stored at once and ta
 | `local_planner.<key>` | Mean of a local planner param (`relaxation_time`, `repulsion_strength`, ...). It replaces the mean of the agent type and keeps its spread. `0` leaves the agent type's own value. Declared for the keys of the startup planner and of every planner selected through `local_planner` |
 | `waypoint_threshold`, `min_speed_for_heading`, `arrival_r_enter`, `arrival_r_exit`, `arrival_tau_brake`, `zone_wait_timeout`, `zone_let_out_timeout`, `force_local_planner`, `profile_phases`, `profile_interval` | The node re-reads them. `arrival_r_enter` must stay below `arrival_r_exit` |
 | `publish_markers` | The marker level changes. `0` deletes the published markers |
-| `start_on_request` | Nothing at a soft `reset`. The next plain `reset` or `remove_agents` with no ids holds the clock (`true`) or takes the next `/clock` as the epoch (`false`). `false` also releases a clock held now, its next `/clock` is the epoch |
+| `start_on_request` | Nothing at a soft `reset`. The next plain `reset` or `remove_agents` with no ids holds the clock (`true`) or takes the first `dt` grid time at or after the next `/clock` as the epoch (`false`). `false` also releases a clock held now, the first `dt` grid time at or after its next `/clock` is the epoch |
 | `seed` | Nothing at a soft `reset`, which keeps the RNG. The next plain `reset` or `remove_agents` with no ids re-roots every stream on it, so the next crowd draws as a first crowd with that seed does |
 | `rtf` | Master mode only, retimes the tick timer |
 
@@ -288,7 +295,7 @@ Re-seating moves every live agent that follows the defaults onto the current loc
 
 **Subscribes:**
 - `world_state` (`AgentStates`) - poses of externally driven robots and possessed pedestrians. A robot fed without a velocity takes the one between its last two poses, from their header stamps: zero when the stamps are more than 0.2 s apart or do not advance, or when the pose jumped faster than 10 m/s. It keeps that velocity for 0.2 s after the last message. A robot declared in the scenario moves by the feed alone while it is fed, and its own policy takes over again 2 s after the last message
-- `/clock` (subsystem mode) drives the tick: every message runs the ticks its sim time has covered since the epoch, so a held clock cannot starve the engine. The epoch is the first `/clock` after startup, a reset or remove-all, or with `start_on_request` the one `start_clock` gives. Until the first tick, held or before the epoch, every `/clock` publishes `agent_states` with the crowd as it stands, stamped with that clock
+- `/clock` (subsystem mode) drives the tick: every message runs the ticks its sim time has covered since the epoch, so a held clock cannot starve the engine. The epoch is the first `dt` grid time (a whole multiple of `dt`) at or after the first `/clock` after startup, a reset or remove-all, or with `start_on_request` the one `start_clock` gives. Until the first tick, held or before the epoch, every `/clock` publishes `agent_states` with the crowd as it stands, stamped with that clock
 
 **Services:**
 - `spawn_agents`, `remove_agents` — direct agent control

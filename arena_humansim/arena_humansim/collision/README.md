@@ -26,6 +26,8 @@ class CollisionResolver(WallAware, Loggable, ABC):
 
 Agent contact first. Every pair closer than the sum of its radii is pushed apart along the center line by the overlap, split evenly, and the closing component of the pair's relative velocity is removed. Three Gauss-Seidel passes run over the pairs in contact at the start of the tick, in agent id order. A non-autonomous agent (`policy_idx == -1`, e.g. an externally driven robot) is immovable, and contact with it never moves its partner: the partner keeps its position and only loses its own velocity toward the immovable agent, so a robot cannot push a pedestrian out of place. Residual overlap in a jam carries over and shrinks over the next ticks.
 
+No push takes a center across a wall: a separation or wall correction that would cross a segment stops 1 mm short of the first one it reaches, on the side it came from. The side is read from the position `resolve` receives, so teleports, spawns and wall changes between ticks keep the side they put the agent on, and a push around a free wall end or through an open door is not held.
+
 Walls second. For each agent within `radius + margin` of a wall segment:
 
 1. Find the closest point on the segment (clipped to endpoints).
@@ -40,6 +42,7 @@ A row with `pool.axial_offset > 0` is a capsule: two disks of `agent_radius` cen
 
 - Agent contact: each pair is tested on its closest disk-center pair (one center per disk agent, two per capsule). Penetration, push and the velocity response are computed from those two centers and applied to the agents' centers. The kd-tree pair radius grows by twice the largest offset in the pool so capsule ends are not missed.
 - Walls: both disk centers run the contact test. The position corrections of both ends are summed onto the center and the velocity is projected onto every contacted wall's tangent. A wall touched by both ends therefore pushes twice its penetration in one pass, which the next pass does not undo.
+- Pushes stop short of a wall for the center and for each end on the center's side. An end already across a wall, after a turn or a spawn, is not held.
 - The resolver never changes `theta`. A capsule wedged across a gap narrower than its length stays wedged until the planner turns it.
 
 ## Adding a resolver

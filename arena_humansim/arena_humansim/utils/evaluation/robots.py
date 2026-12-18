@@ -30,6 +30,20 @@ FREEZE_SPEED_THRESHOLD = 0.05
 FREEZE_WINDOW_S = 5.0
 
 
+class ContactTracker:
+    """Contact of a robot with the agents around it: an overlap counts only with an agent that has been clear of the robot before, so one released on top of it does not."""
+
+    def __init__(self) -> None:
+        self.cleared: set[int] = set()
+
+    def step(self, ids: np.ndarray, gaps: np.ndarray, reach: np.ndarray) -> bool:
+        """Advance by one sample of the agents' ids, center distances to the robot and touching distances, and say whether the robot is in contact."""
+        touching = gaps < reach
+        contact = any(int(i) in self.cleared for i in ids[touching])
+        self.cleared.update(int(i) for i in ids[~touching])
+        return contact
+
+
 def parse_robots_trial_dir(name: str) -> tuple[str, str, str, int] | None:
     parts = name.split("__")
     if len(parts) == 4:
@@ -171,6 +185,7 @@ def _compute_one_robot_metrics(
     radius = float(radii[0]) if len(radii) > 0 else 0.3
     n_collisions = 0
     psv_count = 0
+    contacts = ContactTracker()
     for _t, frame in trial_df.groupby("time"):
         rb = frame[frame["agent_id"] == robot_id]
         if rb.empty:
@@ -184,8 +199,7 @@ def _compute_one_robot_metrics(
         oy = others["y"].to_numpy()  # pyright: ignore[reportAttributeAccessIssue]
         orad = others["radius"].to_numpy()  # pyright: ignore[reportAttributeAccessIssue]
         d = np.hypot(ox - rb_x, oy - rb_y)
-        collisions = d < (radius + orad)
-        if collisions.any():
+        if contacts.step(others["agent_id"].to_numpy(), d, radius + orad):  # pyright: ignore[reportAttributeAccessIssue]
             n_collisions += 1
         if (d < PERSONAL_SPACE_M + radius).any():
             psv_count += 1

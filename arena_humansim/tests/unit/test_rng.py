@@ -105,3 +105,25 @@ def test_a_key_freed_by_a_removed_agent_is_taken_whole() -> None:
     r.remove_agent_substreams(1)
     r.bind_agent(7, "ped")
     assert r.get_agent_substream(7, "planner").integers(1 << 30) == first
+
+
+def test_reroot_reseeds_held_generators_like_a_fresh_seed() -> None:
+    r = RNG(42)
+    held = r.get_substream("spawn_scheduler/source_0/poisson")
+    held.random(5)
+    r.reroot(7)
+    fresh = RNG(7)
+    assert r.seed == 7
+    assert np.array_equal(held.random(10), fresh.get_substream("spawn_scheduler/source_0/poisson").random(10))
+    assert np.array_equal(r.get_substream("later").random(10), fresh.get_substream("later").random(10))
+
+
+def test_reroot_keeps_agent_keys() -> None:
+    r = RNG(42)
+    r.bind_agent(3, "source_1/4")
+    held = r.get_agent_substream(3, "params")
+    r.reroot(7)
+    fresh = RNG(7)
+    fresh.bind_agent(3, "source_1/4")
+    assert r.get_agent_substream(3, "params") is held
+    assert np.array_equal(held.random(4), fresh.get_agent_substream(3, "params").random(4))

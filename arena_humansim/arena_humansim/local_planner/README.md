@@ -20,6 +20,8 @@ Velocity commands for the next tick, given each agent's global subgoal and neigh
 | `socialgail` | `SocialGAILPlanner` | Learned crowd-sim policy from [William-island/SocialGAIL](https://github.com/William-island/SocialGAIL) (ICRA 2024, MIT). Pretrained HGNN actor; weights fetched on first use to `~/.cache/arena_humansim/socialgail/best.pt`. Requires `pip install torch torch-geometric`. `supports_pool=True`; re-infers every 8 sim ticks (0.4s decision interval, matching training). No wall handling - relies on `wall_projection`. |
 | `neurosfm` | `NeuroSFMPlanner` | Neural social force model of [HumanoidsBonn/NeuroSFM_Pybullet](https://github.com/HumanoidsBonn/NeuroSFM_Pybullet) (MIT, `NEUROSFM_LICENSE`), the released force nets frozen and run in numpy from `neurosfm.npz`: `drive_gain` times net1 for the goal force, `social_gain` times the sum of net3 over the neighbors (the gap between body ellipses fitted to the reference male and female meshes, facing each walker's velocity, each walker's body a fixed fair draw by agent id, used within 0.89 m, else the center distance), 4 times net5 for a robot within 2.5 m, and the reference's contact-only wall push. A `ForcePlanner`, `supports_pool=True`, no torch. |
 
+Robot policies live in `robot/`. `mppi` (`MPPIPlanner`) is receding-horizon MPPI over unicycle (speed, yaw rate) controls: 128 samples over 3 s replanned every 2 ticks with a warm start, costs on goal, progress, heading, constant-velocity pedestrian clearance, wall clearance and effort. Its sampling stream is keyed on `(seed, agent id)` and never rerooted, and its tunables are the `MPPIConfig` fields, set per robot through `policy_params` JSON.
+
 ## Contract
 
 ```python

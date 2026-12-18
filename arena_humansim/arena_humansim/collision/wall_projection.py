@@ -13,6 +13,8 @@ from arena_humansim.utils.wall_grid import WallGrid, query_walls
 
 _QUERY_CAPACITY = 64
 _CONTACT_PASSES = 3
+_WALL_STANDOFF = 1e-3
+_CROSSING_TOL = 1e-9
 
 
 @njit(cache=True)
@@ -28,6 +30,114 @@ def _contact(segments: np.ndarray, w: int, x: float, y: float) -> tuple[float, f
     dist = math.sqrt(dx * dx + dy * dy)
     safe_dist = dist if dist > 1e-9 else 1e-9
     return dist, dx / safe_dist, dy / safe_dist
+
+
+@njit(cache=True)
+def _stop_share(
+    segments: np.ndarray,
+    cell_start: np.ndarray,
+    cell_walls: np.ndarray,
+    wall_cx0: np.ndarray,
+    wall_cy0: np.ndarray,
+    origin_x: float,
+    origin_y: float,
+    cell: float,
+    nx: int,
+    ny: int,
+    x: float,
+    y: float,
+    dx: float,
+    dy: float,
+    buf: np.ndarray,
+) -> float:
+    """Share of the move (dx, dy) from (x, y) that ends the standoff short of the first wall it crosses, 0 when it starts closer, inf when it crosses none."""
+    mx = x + 0.5 * dx
+    my = y + 0.5 * dy
+    half = 0.5 * math.hypot(dx, dy)
+    k = query_walls(cell_start, cell_walls, wall_cx0, wall_cy0, origin_x, origin_y, cell, nx, ny, mx, my, half, buf)
+    if k > buf.shape[0]:
+        buf = np.empty(k, dtype=np.int64)
+        k = query_walls(cell_start, cell_walls, wall_cx0, wall_cy0, origin_x, origin_y, cell, nx, ny, mx, my, half, buf)
+    stop = math.inf
+    for c in range(k):
+        w = buf[c]
+        wx = x - segments[w, 0]
+        wy = y - segments[w, 1]
+        abx = segments[w, 2] - segments[w, 0]
+        aby = segments[w, 3] - segments[w, 1]
+        before = abx * wy - aby * wx
+        after = abx * (wy + dy) - aby * (wx + dx)
+        if before == 0.0 or (before < 0.0 and after < 0.0) or (before > 0.0 and after > 0.0):
+            continue
+        t = before / (before - after)
+        ab_sq = abx * abx + aby * aby
+        u = ((wx + t * dx) * abx + (wy + t * dy) * aby) / ab_sq
+        if -_CROSSING_TOL <= u <= 1.0 + _CROSSING_TOL:
+            stop = min(stop, t * max(1.0 - _WALL_STANDOFF * math.sqrt(ab_sq) / abs(before), 0.0))
+    return stop
+
+
+@njit(cache=True)
+def _free_share(
+    segments: np.ndarray,
+    cell_start: np.ndarray,
+    cell_walls: np.ndarray,
+    wall_cx0: np.ndarray,
+    wall_cy0: np.ndarray,
+    origin_x: float,
+    origin_y: float,
+    cell: float,
+    nx: int,
+    ny: int,
+    x: float,
+    y: float,
+    dx: float,
+    dy: float,
+    ox: float,
+    oy: float,
+    buf: np.ndarray,
+) -> float:
+    """Share of the move (dx, dy) an agent at (x, y) makes without its center, or a capsule end on the center's side, crossing a wall."""
+    stop = _stop_share(segments, cell_start, cell_walls, wall_cx0, wall_cy0, origin_x, origin_y, cell, nx, ny, x, y, dx, dy, buf)
+    if ox != 0.0 or oy != 0.0:
+        for end in range(2):
+            sign = 2.0 * end - 1.0
+            ex = sign * ox
+            ey = sign * oy
+            if math.isinf(_stop_share(segments, cell_start, cell_walls, wall_cx0, wall_cy0, origin_x, origin_y, cell, nx, ny, x, y, ex, ey, buf)):
+                stop = min(stop, _stop_share(segments, cell_start, cell_walls, wall_cx0, wall_cy0, origin_x, origin_y, cell, nx, ny, x + ex, y + ey, dx, dy, buf))
+    return min(stop, 1.0)
+
+
+@njit(cache=True, parallel=True)
+def _hold_kernel(
+    pos: np.ndarray,
+    start: np.ndarray,
+    segments: np.ndarray,
+    cell_start: np.ndarray,
+    cell_walls: np.ndarray,
+    wall_cx0: np.ndarray,
+    wall_cy0: np.ndarray,
+    origin_x: float,
+    origin_y: float,
+    cell: float,
+    nx: int,
+    ny: int,
+    offset: np.ndarray,
+    theta: np.ndarray,
+) -> None:
+    for i in prange(pos.shape[0]):
+        x = start[i, 0]
+        y = start[i, 1]
+        dx = pos[i, 0] - x
+        dy = pos[i, 1] - y
+        if dx == 0.0 and dy == 0.0:
+            continue
+        buf = np.empty(_QUERY_CAPACITY, dtype=np.int64)
+        share = _free_share(segments, cell_start, cell_walls, wall_cx0, wall_cy0, origin_x, origin_y, cell, nx, ny, x, y, dx, dy, offset[i] * math.cos(theta[i]), offset[i] * math.sin(theta[i]), buf)
+        if share < 1.0:
+            pos[i, 0] = x + share * dx
+            pos[i, 1] = y + share * dy
 
 
 @njit(cache=True, parallel=True)
@@ -102,8 +212,9 @@ def _resolve_kernel(
                 if not hit:
                     break
                 corrected[i] = True
-                pos[i, 0] = x + cx
-                pos[i, 1] = y + cy
+                share = _free_share(segments, cell_start, cell_walls, wall_cx0, wall_cy0, origin_x, origin_y, cell, nx, ny, x, y, cx, cy, ox, oy, buf)
+                pos[i, 0] = x + share * cx
+                pos[i, 1] = y + share * cy
                 vel[i, 0] = vx
                 vel[i, 1] = vy
             continue
@@ -128,9 +239,6 @@ def _resolve_kernel(
                 break
 
             corrected[i] = True
-            pos[i, 0] = x + cx
-            pos[i, 1] = y + cy
-
             vx = vel[i, 0]
             vy = vel[i, 1]
             for c in range(k):
@@ -142,6 +250,9 @@ def _resolve_kernel(
                         vy -= proj * uy
             vel[i, 0] = vx
             vel[i, 1] = vy
+            share = _free_share(segments, cell_start, cell_walls, wall_cx0, wall_cy0, origin_x, origin_y, cell, nx, ny, x, y, cx, cy, 0.0, 0.0, buf)
+            pos[i, 0] = x + share * cx
+            pos[i, 1] = y + share * cy
 
 
 @njit(cache=True)
@@ -219,6 +330,11 @@ def _resolve_grid(grid: WallGrid, pos: np.ndarray, vel: np.ndarray, radius: np.n
     return corrected
 
 
+def _hold_sides(grid: WallGrid, pos: np.ndarray, start: np.ndarray, offset: np.ndarray, theta: np.ndarray) -> None:
+    """Stop every move from start to pos short of the first wall it crosses."""
+    _hold_kernel(pos, start, grid.segments, grid.cell_start, grid.cell_walls, grid.wall_cx0, grid.wall_cy0, grid.origin_x, grid.origin_y, grid.cell, grid.nx, grid.ny, offset, theta)
+
+
 class WallProjectionResolver(CollisionResolver):
     def __init__(self, margin: float = 0.01):
         self._margin = margin
@@ -234,6 +350,7 @@ class WallProjectionResolver(CollisionResolver):
             radius = np.array([0.3], dtype=np.float64)
             _resolve_grid(grid, pos, vel, radius, self._margin, np.full(1, offset), np.zeros(1))
             _separate_kernel(np.zeros((2, 2)), np.zeros((2, 2)), np.full(2, 0.3), np.ones(2, dtype=np.bool_), pairs, np.full(2, offset), np.zeros(2))
+            _hold_sides(grid, np.array([[0.5, -0.1]]), np.array([[0.5, 0.1]]), np.full(1, offset), np.zeros(1))
 
     def set_walls(self, segments: Segments) -> None:
         self._grid = WallGrid(segments)
@@ -263,7 +380,10 @@ class WallProjectionResolver(CollisionResolver):
                 return
         ids = pool.agent_ids[:n][pairs]
         pairs = pairs[np.lexsort((ids.max(axis=1), ids.min(axis=1)))]
+        start = pos.copy()
         _separate_kernel(pos, pool.vel[:n], radius, pool.policy_idx[:n] != -1, pairs.astype(np.int64), offset, pool.theta[:n])
+        if self._grid.segments.shape[0]:
+            _hold_sides(self._grid, pos, start, offset, pool.theta[:n])
 
     def _project(self, pool: AgentPool) -> set[int]:
         n = pool.n

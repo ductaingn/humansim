@@ -185,6 +185,12 @@ def _load_drlvo() -> type[LocalPlanner]:
     return DRLVOPlanner
 
 
+def _load_mppi() -> type[LocalPlanner]:
+    from .robot.mppi.planner import MPPIPlanner
+
+    return MPPIPlanner
+
+
 def _load_cadrl() -> type[LocalPlanner]:
     from .robot.cadrl.planner import CADRLPlanner
 
@@ -208,3 +214,4 @@ _register("cadrl", _load_cadrl, "CADRL", "learned", robot_policy=True)
 _register("sarl", _load_sarl, "SARL", "learned", robot_policy=True)
 _register("drlvo", _load_drlvo, "DRL-VO", "learned", robot_policy=True)
 _register("dsrnn", _load_dsrnn, "DS-RNN", "learned", robot_policy=True)
+_register("mppi", _load_mppi, "MPPI", "sampling", robot_policy=True)

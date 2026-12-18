@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
+from rclpy.parameter import Parameter
 
 from tests.ros._helpers import (
     GetProfile,
@@ -12,21 +15,27 @@ from tests.ros._helpers import (
     make_remove_request,
     make_reset_request,
     make_spawn_request,
+    make_system,
 )
 
 pytestmark = pytest.mark.ros
 
 
 @pytest.fixture(scope="module")
-def system(ros_system: RosTestSystem) -> RosTestSystem:
-    ros_system.call(ResetSimulation, "reset", make_reset_request())
-    ros_system.manager._profile_phases = True
-    return ros_system
+def system(rclpy_context: object) -> Iterator[RosTestSystem]:
+    profiled = make_system(client_node_name="get_profile_client", parameter_overrides=[Parameter("profile_phases", value=True)])
+    profiled.call(ResetSimulation, "reset", make_reset_request())
+    yield profiled
+    profiled.shutdown()
+
+
+def _clear_profile(system: RosTestSystem) -> None:
+    system.call(GetProfile, "get_profile", make_get_profile_request(reset=True))
 
 
 def test_get_profile_empty_before_ticks(system: RosTestSystem) -> None:
     system.call(ResetSimulation, "reset", make_reset_request())
-    system.manager._phase_accum.clear()
+    _clear_profile(system)
     resp = system.call(GetProfile, "get_profile", make_get_profile_request(reset=False))
     assert list(resp.phase_names) == []
     assert list(resp.phase_means_ms) == []
@@ -41,8 +50,7 @@ def test_get_profile_after_ticks(system: RosTestSystem) -> None:
         "spawn_agents",
         make_spawn_request([{"x": 0.0, "y": 0.0}]),
     )
-    system.manager._profile_phases = True
-    system.manager._phase_accum.clear()
+    _clear_profile(system)
     system.tick_manager(5)
 
     resp = system.call(GetProfile, "get_profile", make_get_profile_request(reset=False))
@@ -57,12 +65,10 @@ def test_get_profile_after_ticks(system: RosTestSystem) -> None:
 
 
 def test_get_profile_reset_flag_clears_accum(system: RosTestSystem) -> None:
-    system.manager._profile_phases = True
-    system.manager._phase_accum.clear()
+    _clear_profile(system)
     system.tick_manager(3)
     resp = system.call(GetProfile, "get_profile", make_get_profile_request(reset=True))
     assert len(resp.phase_names) > 0
-    assert system.manager._phase_accum == {}
 
     resp_empty = system.call(GetProfile, "get_profile", make_get_profile_request(reset=False))
     assert list(resp_empty.phase_names) == []

@@ -43,6 +43,13 @@ class RNG:
             self._substreams.pop(name, None)
         self._agent_keys.pop(agent_id, None)
 
+    def reroot(self, seed: int) -> None:
+        """Re-seed every stream in place on `seed`, keeping each agent's key and every holder's generator object."""
+        self._seed = seed
+        self._rng.bit_generator.state = np.random.default_rng(seed).bit_generator.state
+        for name, gen in self._substreams.items():
+            gen.bit_generator.state = np.random.default_rng(derive_seed(seed, name)).bit_generator.state
+
     def reset(self, seed: int | None = None):
         self._seed = seed if seed is not None else self._seed
         self._rng = np.random.default_rng(self._seed)

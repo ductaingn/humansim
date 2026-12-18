@@ -26,14 +26,26 @@ def _seed_pool(pool: AgentPool, positions: list[tuple[float, float]], goals: lis
     pool.neighbor_indices = np.empty(0, dtype=np.int32)
 
 
+class _StubModelPlanner(NSPPlanner):
+    """NSPPlanner with the checkpoint load and the network forward pass replaced."""
+
+    def __init__(self, forward: Callable[[np.ndarray], np.ndarray], checkpoint_path: str = "/tmp/nonexistent.pt", **kwargs: object) -> None:
+        super().__init__(checkpoint_path=checkpoint_path, **kwargs)
+        self._stub_forward = forward
+        self.forward_calls = 0
+
+    def _ensure_model(self) -> None:
+        return None
+
+    def _forward(self, history_translated: np.ndarray, *args: object, **kwargs: object) -> np.ndarray:
+        self.forward_calls += 1
+        return self._stub_forward(history_translated)
+
+
 def _stub_planner(forward_vel_px: np.ndarray | None = None, **kwargs: object) -> NSPPlanner:
-    p = NSPPlanner(checkpoint_path="/tmp/nonexistent.pt", **kwargs)
-    p._ensure_model = lambda: None  # type: ignore[method-assign]
     if forward_vel_px is None:
-        p._forward = lambda *a, **kw: np.zeros((a[0].shape[0], 2), dtype=np.float64)  # type: ignore[method-assign]
-    else:
-        p._forward = lambda *a, **kw: forward_vel_px[: a[0].shape[0]].copy()  # type: ignore[method-assign]
-    return p
+        return _StubModelPlanner(lambda history: np.zeros((history.shape[0], 2), dtype=np.float64), **kwargs)
+    return _StubModelPlanner(lambda history: forward_vel_px[: history.shape[0]].copy(), **kwargs)
 
 
 def test_meters_pixels_roundtrip() -> None:
@@ -108,23 +120,14 @@ def test_dt_bridge_caches_between_nsp_intervals(pool_with_agents: Callable[..., 
     pool = pool_with_agents(n=2)
     _seed_pool(pool, positions=[(0.0, 0.0), (3.0, 0.0)], goals=[(10.0, 0.0), (-10.0, 0.0)])
 
-    calls = {"n": 0}
-
-    p = NSPPlanner(checkpoint_path="/tmp/none.pt", meters_per_pixel=0.05, nsp_dt=0.4)
-    p._ensure_model = lambda: None  # type: ignore[method-assign]
-
-    def stub_forward(history_translated: np.ndarray, *a: object, **kw: object) -> np.ndarray:
-        calls["n"] += 1
-        return np.full((history_translated.shape[0], 2), 0.5, dtype=np.float64)
-
-    p._forward = stub_forward  # type: ignore[method-assign]
+    p = _StubModelPlanner(lambda history: np.full((history.shape[0], 2), 0.5, dtype=np.float64), checkpoint_path="/tmp/none.pt", meters_per_pixel=0.05, nsp_dt=0.4)
 
     for _ in range(8):
         p.compute_pool(pool, dt=0.05)
-    assert calls["n"] == 1
+    assert p.forward_calls == 1
 
     p.compute_pool(pool, dt=0.05)
-    assert calls["n"] == 2
+    assert p.forward_calls == 2
 
 
 def test_has_goal_false_zeros_velocity(pool_with_agents: Callable[..., AgentPool]) -> None:

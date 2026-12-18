@@ -30,7 +30,6 @@ def system(ros_system: RosTestSystem) -> RosTestSystem:
 @pytest.fixture(autouse=True)
 def _clean(system: RosTestSystem) -> None:
     system.call(RemoveAgents, "remove_agents", make_remove_request([]))
-    system.manager._latest_world_state = None
 
 
 def _world_state(entries: list[tuple[int, float, float, float, float]], stamp_ms: int = 0) -> AgentStatesMsg:
@@ -66,7 +65,7 @@ def _spawn_robot(system: RosTestSystem, x: float, y: float) -> int:
 
 def test_world_state_spawns_external_entity(system: RosTestSystem) -> None:
     manager = system.manager
-    manager._world_state_callback(_world_state([(_EXT_ID, 1.0, 2.0, 0.5, 0.4)]))
+    system.publish_world_state(_world_state([(_EXT_ID, 1.0, 2.0, 0.5, 0.4)]))
     system.tick_manager(1)
 
     entity = manager._external_entities[_EXT_ID]
@@ -83,11 +82,11 @@ def test_world_state_spawns_external_entity(system: RosTestSystem) -> None:
 
 def test_world_state_teleports_existing_entity(system: RosTestSystem) -> None:
     manager = system.manager
-    manager._world_state_callback(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)]))
+    system.publish_world_state(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)]))
     system.tick_manager(1)
     aid = manager._external_entities[_EXT_ID].agent_id
 
-    manager._world_state_callback(_world_state([(_EXT_ID, 2.0, 0.5, 1.0, 0.4)]))
+    system.publish_world_state(_world_state([(_EXT_ID, 2.0, 0.5, 1.0, 0.4)]))
     system.tick_manager(1)
 
     pool = manager._pool
@@ -104,7 +103,7 @@ def test_neighbors_perceive_external_entity(system: RosTestSystem) -> None:
     resp = system.call(SpawnAgents, "spawn_agents", make_spawn_request([{"x": 0.0, "y": 0.0}]))
     ped_aid = resp.spawned_ids[0]
 
-    manager._world_state_callback(_world_state([(_EXT_ID, 1.2, 0.0, 0.0, 0.4)]))
+    system.publish_world_state(_world_state([(_EXT_ID, 1.2, 0.0, 0.0, 0.4)]))
     system.tick_manager(1)
 
     ext_aid = manager._external_entities[_EXT_ID].agent_id
@@ -116,7 +115,7 @@ def test_world_state_adopts_registered_robot(system: RosTestSystem) -> None:
     robot_aid = _spawn_robot(system, 3.0, 0.0)
     assert manager._pool.n == 1
 
-    manager._world_state_callback(_world_state([(_EXT_ID, 3.05, 0.0, 0.2, 0.5)]))
+    system.publish_world_state(_world_state([(_EXT_ID, 3.05, 0.0, 0.2, 0.5)]))
     system.tick_manager(1)
 
     entity = manager._external_entities[_EXT_ID]
@@ -131,7 +130,7 @@ def test_world_state_adopts_registered_robot(system: RosTestSystem) -> None:
 
 def test_external_entity_expires(system: RosTestSystem) -> None:
     manager = system.manager
-    manager._world_state_callback(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)]))
+    system.publish_world_state(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)]))
     system.tick_manager(1)
     aid = manager._external_entities[_EXT_ID].agent_id
     assert aid in manager._agents
@@ -145,9 +144,9 @@ def test_external_entity_expires(system: RosTestSystem) -> None:
 
 def test_mirror_carries_velocity_between_stamped_poses(system: RosTestSystem) -> None:
     manager = system.manager
-    manager._world_state_callback(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)], stamp_ms=1000))
+    system.publish_world_state(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)], stamp_ms=1000))
     system.tick_manager(1)
-    manager._world_state_callback(_world_state([(_EXT_ID, 1.05, -0.02, 0.0, 0.4)], stamp_ms=1050))
+    system.publish_world_state(_world_state([(_EXT_ID, 1.05, -0.02, 0.0, 0.4)], stamp_ms=1050))
     system.tick_manager(1)
 
     aid = manager._external_entities[_EXT_ID].agent_id
@@ -161,9 +160,9 @@ def test_mirror_carries_velocity_between_stamped_poses(system: RosTestSystem) ->
 def test_adopted_robot_carries_velocity_between_stamped_poses(system: RosTestSystem) -> None:
     manager = system.manager
     robot_aid = _spawn_robot(system, 3.0, 0.0)
-    manager._world_state_callback(_world_state([(_EXT_ID, 3.0, 0.0, 0.0, 0.5)], stamp_ms=1000))
+    system.publish_world_state(_world_state([(_EXT_ID, 3.0, 0.0, 0.0, 0.5)], stamp_ms=1000))
     system.tick_manager(1)
-    manager._world_state_callback(_world_state([(_EXT_ID, 3.0, 0.04, 0.0, 0.5)], stamp_ms=1050))
+    system.publish_world_state(_world_state([(_EXT_ID, 3.0, 0.04, 0.0, 0.5)], stamp_ms=1050))
     system.tick_manager(1)
 
     pool = manager._pool
@@ -174,9 +173,9 @@ def test_adopted_robot_carries_velocity_between_stamped_poses(system: RosTestSys
 
 def test_mirror_velocity_lapses_when_the_feed_stops(system: RosTestSystem) -> None:
     manager = system.manager
-    manager._world_state_callback(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)], stamp_ms=1000))
+    system.publish_world_state(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)], stamp_ms=1000))
     system.tick_manager(1)
-    manager._world_state_callback(_world_state([(_EXT_ID, 1.05, 0.0, 0.0, 0.4)], stamp_ms=1050))
+    system.publish_world_state(_world_state([(_EXT_ID, 1.05, 0.0, 0.0, 0.4)], stamp_ms=1050))
     system.tick_manager(1)
     system.tick_manager(manager._external_velocity_ticks + 1)
 
@@ -193,9 +192,9 @@ def test_mirror_velocity_lapses_when_the_feed_stops(system: RosTestSystem) -> No
 )
 def test_mirror_carries_no_velocity_across(system: RosTestSystem, x: float, stamp_ms: int) -> None:
     manager = system.manager
-    manager._world_state_callback(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)], stamp_ms=1000))
+    system.publish_world_state(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)], stamp_ms=1000))
     system.tick_manager(1)
-    manager._world_state_callback(_world_state([(_EXT_ID, x, 0.0, 0.0, 0.4)], stamp_ms=stamp_ms))
+    system.publish_world_state(_world_state([(_EXT_ID, x, 0.0, 0.0, 0.4)], stamp_ms=stamp_ms))
     system.tick_manager(1)
 
     pool = manager._pool
@@ -208,7 +207,7 @@ def test_mirror_carries_a_fed_velocity(system: RosTestSystem) -> None:
     manager = system.manager
     msg = _world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)])
     msg.agents[0].velocity = Vector3(x=0.6, y=0.3, z=0.0)
-    manager._world_state_callback(msg)
+    system.publish_world_state(msg)
     system.tick_manager(1)
 
     pool = manager._pool
@@ -222,7 +221,7 @@ def test_external_entities_excluded_from_agent_states(system: RosTestSystem) -> 
     resp = system.call(SpawnAgents, "spawn_agents", make_spawn_request([{"x": 0.0, "y": 0.0}]))
     ped_aid = resp.spawned_ids[0]
 
-    manager._world_state_callback(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)]))
+    system.publish_world_state(_world_state([(_EXT_ID, 1.0, 0.0, 0.0, 0.4)]))
     system.tick_manager(1)
 
     ext_aid = manager._external_entities[_EXT_ID].agent_id
@@ -239,7 +238,7 @@ def test_world_state_binds_internal_agent(system: RosTestSystem) -> None:
     saved = int(pool.policy_idx[pool._id_to_idx[ped_aid]])
     assert saved != -1
 
-    manager._world_state_callback(_world_state([(ped_aid, 4.0, 5.0, 0.7, 0.3)]))
+    system.publish_world_state(_world_state([(ped_aid, 4.0, 5.0, 0.7, 0.3)]))
     system.tick_manager(1)
 
     entity = manager._external_entities[ped_aid]
@@ -261,9 +260,9 @@ def test_bound_agent_renewal_keeps_pin(system: RosTestSystem) -> None:
     pool = manager._pool
     saved = int(pool.policy_idx[pool._id_to_idx[ped_aid]])
 
-    manager._world_state_callback(_world_state([(ped_aid, 1.0, 1.0, 0.0, 0.3)]))
+    system.publish_world_state(_world_state([(ped_aid, 1.0, 1.0, 0.0, 0.3)]))
     system.tick_manager(1)
-    manager._world_state_callback(_world_state([(ped_aid, 2.0, 1.5, 0.4, 0.3)]))
+    system.publish_world_state(_world_state([(ped_aid, 2.0, 1.5, 0.4, 0.3)]))
     system.tick_manager(1)
 
     entity = manager._external_entities[ped_aid]
@@ -284,7 +283,7 @@ def test_bound_agent_carries_fed_velocity(system: RosTestSystem) -> None:
 
     msg = _world_state([(ped_aid, 4.0, 5.0, 0.0, 0.3)])
     msg.agents[0].velocity = Vector3(x=0.8, y=-0.2, z=0.0)
-    manager._world_state_callback(msg)
+    system.publish_world_state(msg)
     system.tick_manager(1)
 
     idx = pool._id_to_idx[ped_aid]
@@ -306,7 +305,7 @@ def test_bound_agent_expiry_restores_autonomy(system: RosTestSystem) -> None:
     pool = manager._pool
     saved = int(pool.policy_idx[pool._id_to_idx[ped_aid]])
 
-    manager._world_state_callback(_world_state([(ped_aid, 4.0, 5.0, 0.0, 0.3)]))
+    system.publish_world_state(_world_state([(ped_aid, 4.0, 5.0, 0.0, 0.3)]))
     system.tick_manager(1)
     system.tick_manager(manager._external_timeout_ticks + 2)
 
@@ -321,7 +320,7 @@ def test_bound_agent_included_in_agent_states(system: RosTestSystem) -> None:
     resp = system.call(SpawnAgents, "spawn_agents", make_spawn_request([{"x": 0.0, "y": 0.0}]))
     ped_aid = resp.spawned_ids[0]
 
-    manager._world_state_callback(_world_state([(ped_aid, 1.0, 0.0, 0.0, 0.3)]))
+    system.publish_world_state(_world_state([(ped_aid, 1.0, 0.0, 0.0, 0.3)]))
     system.tick_manager(1)
 
     assert manager._external_entities[ped_aid].agent_id == ped_aid
@@ -334,7 +333,7 @@ def test_ghost_spawn_unchanged_alongside_bound_agent(system: RosTestSystem) -> N
     resp = system.call(SpawnAgents, "spawn_agents", make_spawn_request([{"x": 0.0, "y": 0.0}]))
     ped_aid = resp.spawned_ids[0]
 
-    manager._world_state_callback(_world_state([(ped_aid, 1.0, 0.0, 0.0, 0.3), (_EXT_ID, 8.0, 8.0, 0.0, 0.4)]))
+    system.publish_world_state(_world_state([(ped_aid, 1.0, 0.0, 0.0, 0.3), (_EXT_ID, 8.0, 8.0, 0.0, 0.4)]))
     system.tick_manager(1)
 
     ghost = manager._external_entities[_EXT_ID]
